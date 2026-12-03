@@ -15,6 +15,7 @@ public partial class MainWindow : Window
     private readonly bool firstRun;
     private bool firstSetupShown;
     private readonly AiService ai = new();
+    private GeminiServerRetry? aiRetry; // 503 자동 재시도 대기·재요청 중이면 진행 상황
     private NativePenObserver? penObserver;
     private RawPenInput? rawPen;
     private readonly CancellationTokenSource lifetime = new();

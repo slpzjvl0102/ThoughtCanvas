@@ -17,6 +17,10 @@ public class AiService
     public static int OutputTokens(int regionCount) => Math.Clamp(regionCount * 600, 14000, 65536);
     // 마지막 요청에 실제로 사용한 Model (대체 Model로 전환되었는지 표시용)
     public string LastModel { get; private set; } = "";
+    // 마지막 요청에서 503(서버 과부하)으로 자동 재시도한 횟수
+    public int LastServerRetries { get; private set; }
+    // 503 자동 재시도 대기 시간. null이면 GeminiModels.ServerRetryDelays (self-test에서는 0초로 바꿉니다).
+    public IReadOnlyList<TimeSpan>? ServerRetryDelays { get; set; }
     private static object Str() => new { type = "string" };
     private static object Strings() => new { type = "array", items = Str() };
     private static object Obj(Dictionary<string, object> properties) => new { type = "object", properties, required = properties.Keys.ToArray(), additionalProperties = false };
@@ -41,13 +45,14 @@ public class AiService
             ["Kind"] = new { type = "string", @enum = new[] { "word", "classification", "connection", "contradiction" } },
             ["Question"] = Str(), ["SourceIds"] = Strings()
         }) };
-    public async Task<AnalysisResult> Analyze(Board snapshot, List<RegionData> regions, string key, string model, CancellationToken token, bool full = false, bool autoSwitch = false)
+    public async Task<AnalysisResult> Analyze(Board snapshot, List<RegionData> regions, string key, string model, CancellationToken token, bool full = false, bool autoSwitch = false, Action<GeminiServerRetry>? onRetry = null)
     {
+        LastServerRetries = 0;
         // 부분 갱신 응답이 규칙을 어기면 내용을 잃지 않도록 전체 출력으로 한 번 다시 요청합니다 (v0.8.1).
-        try { return await Analyze(snapshot, regions, key, model, token, full, autoSwitch, allowPartial: true); }
-        catch (PartialMergeException) { return await Analyze(snapshot, regions, key, model, token, full, autoSwitch, allowPartial: false); }
+        try { return await Analyze(snapshot, regions, key, model, token, full, autoSwitch, allowPartial: true, onRetry); }
+        catch (PartialMergeException) { return await Analyze(snapshot, regions, key, model, token, full, autoSwitch, allowPartial: false, onRetry); }
     }
-    private async Task<AnalysisResult> Analyze(Board snapshot, List<RegionData> regions, string key, string model, CancellationToken token, bool full, bool autoSwitch, bool allowPartial)
+    private async Task<AnalysisResult> Analyze(Board snapshot, List<RegionData> regions, string key, string model, CancellationToken token, bool full, bool autoSwitch, bool allowPartial, Action<GeminiServerRetry>? onRetry)
     {
         if (regions.Count == 0) throw new InvalidOperationException("정리할 필기나 Text가 없습니다.");
         if (regions.Count > MaxRegions) throw new InvalidOperationException($"현재 AI 정리는 {MaxRegions}개 구역(1구역 = 1200×1200)까지 한 번에 분석합니다. 지금 Board는 {regions.Count}개 구역입니다. 내용을 누락하지 않도록 작업을 중단했습니다. Board를 나누어 주세요.");
@@ -94,7 +99,8 @@ public class AiService
         string requestJson = JsonSerializer.Serialize(body);
         if (Encoding.UTF8.GetByteCount(requestJson) > MaxRequestBytes)
             throw new InvalidOperationException("AI 요청 크기가 너무 큽니다 (구역 Image 합계). 내용을 누락하지 않도록 작업을 중단했습니다. Board를 나누어 주세요.");
-        var (sent, usedModel) = await GeminiModels.Send(client, model, key, requestJson, token, autoSwitch);
+        int retried = 0;
+        var (sent, usedModel) = await GeminiModels.Send(client, model, key, requestJson, token, autoSwitch, ServerRetryDelays, r => { retried = r.Attempt; LastServerRetries++; onRetry?.Invoke(r); });
         using var response = sent; LastModel = usedModel;
         var payload = await response.Content.ReadAsStringAsync(token);
         if (!response.IsSuccessStatusCode)
@@ -109,6 +115,7 @@ public class AiService
                 402 => "Google AI Studio의 Billing·Credits 잔액을 확인하세요.",
                 404 => "이 프로젝트에서 사용할 수 있는 Model인지 확인하세요.",
                 429 => GeminiModels.Chain(model).Count > 1 || autoSwitch ? "전환 가능한 Model의 요청 한도 또는 Quota를 초과했습니다. AI Studio에서 한도를 확인한 후 다시 실행하세요." : "요청 한도 또는 Quota를 초과했습니다. 설정에서 사용량 한도 시 자동 전환을 켜거나 AI Studio에서 한도를 확인하세요.",
+                503 when retried > 0 => $"Gemini 서버 과부하가 계속되어 {retried}번 자동 재시도한 뒤 중단했습니다. 잠시 후 다시 실행하세요.",
                 >= 500 => "Google 서비스가 일시적으로 응답하지 않습니다. 잠시 후 다시 실행하세요.",
                 _ => "연결 설정을 확인하세요."
             };
