@@ -135,6 +135,23 @@ public static class SelfTests
             Assert(image.GetProperty("mimeType").GetString() == "image/png" && Convert.FromBase64String(image.GetProperty("data").GetString()!).SequenceEqual(regions[0].Png), "PNG 변형");
             Assert(result.Ideas.Single().SourceIds.Single() == b.Ink[0].Id && json.TryGetProperty("systemInstruction", out _), "맥락 또는 원본 연결 누락");
         });
+        Test("AI 구역 상한: 24개 초과도 분석·output 한도 확대, 100개 초과는 누락 없이 중단", () =>
+        {
+            var b = new Board { Ink = [Line()] }; var one = ExportService.RenderRegions(b)[0];
+            var many = Enumerable.Range(0, 40).Select(i => one with { Name = $"region_{i}_0" }).ToList();
+            var handler = new FixtureHandler(b.Ink[0].Id); var service = new AiService(new System.Net.Http.HttpClient(handler));
+            var result = Task.Run(() => service.Analyze(b, many, "fixture-key", Settings.DefaultModel, CancellationToken.None)).GetAwaiter().GetResult();
+            using var request = JsonDocument.Parse(handler.RequestBody!); var json = request.RootElement;
+            Assert(json.GetProperty("contents")[0].GetProperty("parts").EnumerateArray().Count(p => p.TryGetProperty("inlineData", out _)) == 40, "구역 Image 누락");
+            Assert(json.GetProperty("generationConfig").GetProperty("maxOutputTokens").GetInt32() == 24000, "output 한도 미확대");
+            Assert(AiService.OutputTokens(1) == 14000 && AiService.OutputTokens(200) == 65536, "output 한도 범위 오류");
+            Assert(result.Ideas.Single().SourceIds.Single() == b.Ink[0].Id, "40개 구역 결과 연결 오류");
+            var tooMany = Enumerable.Range(0, AiService.MaxRegions + 1).Select(i => one with { Name = $"region_{i}_1" }).ToList();
+            bool stopped = false;
+            try { Task.Run(() => service.Analyze(b, tooMany, "fixture-key", Settings.DefaultModel, CancellationToken.None)).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException ex) { stopped = ex.Message.Contains("100개 구역"); }
+            Assert(stopped, "상한 초과 시 중단하지 않음");
+        });
         Test("Gemini 오류: 차단·빈 응답·부분 JSON·잘못된 분류 거부, thought 제외", () =>
         {
             var b = new Board();
