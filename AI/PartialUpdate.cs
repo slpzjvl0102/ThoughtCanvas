@@ -17,7 +17,8 @@ public class PartialAnalysis
     public List<Idea> Ideas { get; set; } = [];
     public List<ReviewItem> Reviews { get; set; } = [];
 }
-public class PartialMergeException(string message) : InvalidDataException(message);
+// InvalidDataException은 sealed라 Exception에서 파생합니다. AiService.Analyze가 잡아 전체 출력으로 다시 요청합니다.
+public class PartialMergeException(string message) : Exception(message);
 
 public static class PartialUpdate
 {
