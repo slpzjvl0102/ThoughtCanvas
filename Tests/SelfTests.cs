@@ -251,6 +251,49 @@ public static class SelfTests
             Assert(rejected, "자동 전환을 끄면 429를 그대로 안내해야 함");
             GeminiModels.ResetCache();
         });
+        Test("Gemini 503 자동 재시도: 성공·횟수 한도·429 전환과 분리·취소", () =>
+        {
+            var b = new Board { Ink = [Line()] }; var regions = ExportService.RenderRegions(b);
+            var zero = Enumerable.Repeat(TimeSpan.Zero, 4).ToArray();
+            // 2번 503 후 성공: 같은 Model로 3번 요청, 진행 상황 2번 알림
+            var handler = new FixtureHandler(b.Ink[0].Id) { UnavailableTimes = 2 };
+            var service = new AiService(new System.Net.Http.HttpClient(handler)) { ServerRetryDelays = zero };
+            var seen = new List<GeminiServerRetry>();
+            var result = Task.Run(() => service.Analyze(b, regions, "fixture-key", "gemini-3.8-flash", CancellationToken.None, onRetry: seen.Add)).GetAwaiter().GetResult();
+            Assert(result.Document == "Draw 분석" && handler.Bodies.Count == 3 && service.LastServerRetries == 2 && service.LastModel == "gemini-3.8-flash", $"503 재시도 후 성공 실패 {handler.Bodies.Count}");
+            Assert(seen.Select(r => r.Attempt).SequenceEqual([1, 2]) && seen.All(r => r.MaxAttempts == 4 && r.Model == "gemini-3.8-flash"), "재시도 진행 상황 오류");
+            // 계속 503이면 1 + 4번만 요청하고 재시도 횟수를 안내
+            handler = new FixtureHandler(b.Ink[0].Id) { UnavailableTimes = 99 };
+            service = new AiService(new System.Net.Http.HttpClient(handler)) { ServerRetryDelays = zero };
+            string message = "";
+            try { Task.Run(() => service.Analyze(b, regions, "fixture-key", "gemini-3.8-flash", CancellationToken.None, autoSwitch: true)).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException ex) { message = ex.Message; }
+            Assert(handler.Bodies.Count == 5 && message.Contains("503") && message.Contains("4번 자동 재시도") && !message.Contains("fixture-key"), $"503 한도 오류 {handler.Bodies.Count}: {message}");
+            // 503 후 429면 기존 Model 전환 로직으로 넘어감
+            handler = new FixtureHandler(b.Ink[0].Id) { UnavailableTimes = 1, ExhaustedModel = "gemini-3.8-flash" };
+            service = new AiService(new System.Net.Http.HttpClient(handler)) { ServerRetryDelays = zero };
+            result = Task.Run(() => service.Analyze(b, regions, "fixture-key", "gemini-3.8-flash, gemini-3.5-flash-lite", CancellationToken.None)).GetAwaiter().GetResult();
+            Assert(result.Document == "Draw 분석" && service.LastModel == "gemini-3.5-flash-lite" && handler.Bodies.Count == 3, $"503 후 429 전환 오류 {handler.Bodies.Count} {service.LastModel}");
+            GeminiModels.ResetCache();
+            // 대기 중 취소하면 바로 멈춤
+            handler = new FixtureHandler(b.Ink[0].Id) { UnavailableTimes = 99 };
+            service = new AiService(new System.Net.Http.HttpClient(handler)) { ServerRetryDelays = [TimeSpan.FromMinutes(10)] };
+            using var cts = new CancellationTokenSource(); bool cancelled = false;
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            try { Task.Run(() => service.Analyze(b, regions, "fixture-key", "gemini-3.8-flash", cts.Token, onRetry: _ => cts.Cancel())).GetAwaiter().GetResult(); }
+            catch (OperationCanceledException) { cancelled = true; }
+            Assert(cancelled && handler.Bodies.Count == 1 && watch.Elapsed < TimeSpan.FromSeconds(30), "재시도 대기 중 취소 실패");
+            // 대기 시간: jitter ±20%, Retry-After 우선(상한 120초)
+            using var plain = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
+            Assert(GeminiModels.ServerRetryDelay(plain, TimeSpan.FromSeconds(10), 0) == TimeSpan.FromSeconds(8) && GeminiModels.ServerRetryDelay(plain, TimeSpan.FromSeconds(10), 1) == TimeSpan.FromSeconds(12), "jitter 범위 오류");
+            using var asked = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable);
+            asked.Headers.RetryAfter = new(TimeSpan.FromSeconds(40));
+            Assert(GeminiModels.ServerRetryDelay(asked, TimeSpan.FromSeconds(5), 0.5) == TimeSpan.FromSeconds(40), "Retry-After 미반영");
+            asked.Headers.RetryAfter = new(TimeSpan.FromSeconds(900));
+            Assert(GeminiModels.ServerRetryDelay(asked, TimeSpan.FromSeconds(5), 0.5) == GeminiModels.MaxServerRetryDelay, "Retry-After 상한 미적용");
+            var now = DateTime.UtcNow;
+            Assert(MainWindow.RetryStatus(new(2, 4, TimeSpan.FromSeconds(15), "m", now.AddSeconds(14.2)), now).Contains("(2/4) · 15초 후") && MainWindow.RetryStatus(new(2, 4, TimeSpan.Zero, "m", now), now).Contains("다시 요청하는 중"), "재시도 상태 문구 오류");
+        });
         Test("기존 설정 전환: OpenAI Key 격리·자동 AI 중지·Drive 설정 보존", () =>
         {
             var store = new BoardStore(Path.Combine(root, "migration"));
@@ -493,6 +536,7 @@ public static class SelfTests
         public string? ExhaustedModel { get; set; }
         public string[] Models { get; set; } = [];
         public Func<int, string>? Respond { get; set; }
+        public int UnavailableTimes { get; set; } // 처음 이 횟수만큼 POST에 503을 반환
         public List<string> Bodies { get; } = [];
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
         {
@@ -501,7 +545,8 @@ public static class SelfTests
             RequestBody = await request.Content!.ReadAsStringAsync(cancellationToken); Bodies.Add(RequestBody);
             Url = request.RequestUri!.ToString(); Key = request.Headers.GetValues("x-goog-api-key").Single(); HasAuthorization = request.Headers.Authorization != null;
             var result = new AnalysisResult { Document = "Draw 분석", Ideas = [new() { Id = "i1", Content = "Draw", SourceIds = [id] }] };
-            var status = ExhaustedModel != null && Url.Contains("/models/" + ExhaustedModel) ? System.Net.HttpStatusCode.TooManyRequests : Status;
+            var status = Bodies.Count <= UnavailableTimes ? System.Net.HttpStatusCode.ServiceUnavailable
+                : ExhaustedModel != null && Url.Contains("/models/" + ExhaustedModel) ? System.Net.HttpStatusCode.TooManyRequests : Status;
             var payload = status == System.Net.HttpStatusCode.OK ? Respond?.Invoke(Bodies.Count) ?? WrapResponse(result) : JsonSerializer.Serialize(new { error = new { message = "test error fixture-key" } });
             return new(status) { Content = new System.Net.Http.StringContent(payload) };
         }

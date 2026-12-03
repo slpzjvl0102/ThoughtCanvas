@@ -12,7 +12,8 @@ public partial class MainWindow : Window
     private async void AnalyzeClick(object sender, RoutedEventArgs e) { try { await Analyze(true); } catch (Exception ex) { Error(ex); } }
     private async Task Analyze(bool interactive, bool full = false)
     {
-        if (aiBusy) { SetStatus("AI 정리 중입니다."); return; }
+        // 503 자동 재시도를 기다리는 중이면 새 요청을 보내지 않고 재시도 상태를 알려 줍니다 (v0.8.3).
+        if (aiBusy) { SetStatus(aiRetry is { } waiting ? RetryStatus(waiting) + " 새 정리 요청은 보내지 않았습니다." : "AI 정리 중입니다."); return; }
         string key = GeminiCredentials.Resolve(settings).Key; if (key.Length == 0) { if (interactive) Dialogs.Message(this, "AI 설정 필요", "GEMINI_API_KEY 또는 GOOGLE_API_KEY 환경 변수를 설정하거나 앱 설정에 Gemini API key를 입력하세요. Model은 설정에서 변경할 수 있습니다. 자동 실행은 설정에서 켤 수 있습니다."); return; }
         aiBusy = true; string json; var target = Surface.Board;
         // 정리 기준 시점은 근거로 연결되므로 복원 지점으로 남깁니다 (keepRevision).
@@ -24,16 +25,23 @@ public partial class MainWindow : Window
         lastAi = DateTime.UtcNow; SetStatus("AI가 원본을 구조화하고 있습니다. 계속 필기하셔도 됩니다.");
         try
         {
-            var result = await ai.Analyze(snapshot, regions, key, settings.Model, lifetime.Token, full, settings.AutoSwitchModel);
+            var result = await ai.Analyze(snapshot, regions, key, settings.Model, lifetime.Token, full, settings.AutoSwitchModel,
+                retry => Dispatcher.InvokeAsync(() => { if (!aiBusy) return; aiRetry = retry; SetStatus(RetryStatus(retry)); }));
             if (Surface.Board.Id == snapshot.Id) { SaveDocumentIfNeeded(); target = Surface.Board; } else target = store.Load(snapshot.Id) ?? target;
             AiService.Apply(target, result); target.SavesSinceAi = Math.Max(0, target.SavesSinceAi - snapshot.SavesSinceAi); target.Revision++; target.ModifiedUtc = DateTime.UtcNow;
             TopicDocuments.Refresh(target); SyncEngine.Stamp(target, settings.DeviceId);
             // AI 응답을 기다리는 동안 자동 저장이 기준 시점 행을 정리했을 수 있으므로 다시 남깁니다 (이미 있으면 그대로).
             store.SaveRevision(snapshot); store.Save(target);
             if (ReferenceEquals(target, Surface.Board)) { dirty = true; UpdatePanels(); if (interactive) ShowPanel(true); }
-            SetStatus("AI 초안이 준비되었습니다. 검증 Panel에서 불확실한 내용을 확인하세요." + (ai.LastModel != GeminiModels.Chain(settings.Model).FirstOrDefault() ? $" (사용량 한도로 {ai.LastModel} 사용)" : ""));
+            SetStatus("AI 초안이 준비되었습니다. 검증 Panel에서 불확실한 내용을 확인하세요." + (ai.LastModel != GeminiModels.Chain(settings.Model).FirstOrDefault() ? $" (사용량 한도로 {ai.LastModel} 사용)" : "")
+                + (ai.LastServerRetries > 0 ? $" (서버 과부하로 {ai.LastServerRetries}번 자동 재시도 후 완료)" : ""));
         }
-        finally { aiBusy = false; }
+        finally { aiBusy = false; aiRetry = null; }
+    }
+    internal static string RetryStatus(GeminiServerRetry retry, DateTime? now = null)
+    {
+        int seconds = (int)Math.Ceiling((retry.ResumeUtc - (now ?? DateTime.UtcNow)).TotalSeconds);
+        return $"Gemini 서버 과부하(503)로 자동 재시도 중입니다 ({retry.Attempt}/{retry.MaxAttempts}) · " + (seconds > 0 ? $"{seconds}초 후 다시 요청합니다." : "다시 요청하는 중입니다.");
     }
     private void ExportClick(object sender, RoutedEventArgs e)
     {
