@@ -10,6 +10,9 @@ public static class DataJson
 {
     public static readonly JsonSerializerOptions Options = new() { WriteIndented = true, PropertyNameCaseInsensitive = true };
     public static string Write<T>(T value) => JsonSerializer.Serialize(value, Options);
+    // 저장용 (v0.8.0): 들여쓰기 없이 씁니다. 읽기는 Read로 같고, Export 등 사람이 보는 파일은 Write(들여쓰기)를 씁니다.
+    public static readonly JsonSerializerOptions CompactOptions = new(Options) { WriteIndented = false };
+    public static string WriteCompact<T>(T value) => JsonSerializer.Serialize(value, CompactOptions);
     public static T Read<T>(string json) => JsonSerializer.Deserialize<T>(json, Options) ?? throw new InvalidDataException("비어 있는 데이터입니다.");
     public static T Clone<T>(T value) => Read<T>(Write(value));
 }

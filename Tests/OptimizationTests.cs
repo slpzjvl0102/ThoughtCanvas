@@ -54,6 +54,53 @@ public static class OptimizationTests
             old.Texts.Clear(); string missing = ExportService.Export(b, root, ExportService.RenderRegions(b), [old]);
             assert(!File.Exists(Path.Combine(missing, "구역별 보기", "section_0.png")), "없는 과거 원본을 현재 원본으로 대체");
         });
+        test("저장 성능: Digest가 이전 계산 방식과 같은 해시", () =>
+        {
+            static string Legacy(Board b)
+            {
+                var node = JsonNode.Parse(DataJson.Write(new { b.Title, b.Ink, b.Texts, b.Analysis, b.UserDocument, b.DocumentEdited, b.ProposedDocument, b.DocumentEdits, b.TopicDocuments }))!;
+                void Normalize(JsonNode? n)
+                {
+                    if (n is JsonObject obj) { obj.Remove("SourceRevision"); foreach (var child in obj.ToList()) Normalize(child.Value); }
+                    else if (n is JsonArray array) foreach (var child in array) Normalize(child);
+                }
+                Normalize(node); return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(node.ToJsonString())));
+            }
+            var b = Sample(); b.Title = "한글 \"따옴표\" <태그> & 😀 \\ 줄\n바꿈";
+            b.Ink.Add(new() { Points = [new(0.1, 1e-7, .33f), new(123456.789, -0.5, 1f), new(double.Epsilon, 1.0 / 3, 0f)], Color = "#123456", Width = 2.75 });
+            b.Analysis = new() { SourceRevision = 3, Ideas = [new() { Content = "아이디어", SourceIds = ["a"], SourceRevision = 2, Relations = ["r"] }], Reviews = [new() { Question = "확인?" }] };
+            b.DocumentEdits.Add(new() { Text = "문서", SourceRevision = 1 }); b.TopicDocuments.Add(new() { Topic = "주제", Text = "본문", ProposedText = null });
+            assert(SyncEngine.Digest(b) == Legacy(b) && SyncEngine.Digest(new Board()) == Legacy(new Board()), "Digest 값이 이전 버전과 달라 동기화 충돌 판정이 바뀜");
+        });
+        test("저장 성능: 자동 저장은 참조되지 않는 복원 지점만 정리", () =>
+        {
+            var store = new BoardStore(Path.Combine(root, "prune")); var b = Sample(); b.Revision = 1;
+            store.Save(b); for (long r = 2; r <= 6; r++) { b.Revision = r; store.Save(b); }
+            var evidence = DataJson.Clone(b); evidence.Texts[0].Text = "근거"; long negative = store.StoreEvidence(b.Id, evidence);
+            b.Analysis = new() { SourceRevision = 2, Ideas = [new() { SourceIds = [b.Texts[0].Id], SourceRevision = 3 }] }; b.DocumentEdits.Add(new() { SourceRevision = 4 });
+            b.Revision = 8; store.SaveCurrent(b);
+            bool Has(long r) => store.LoadRevision(b.Id, r) != null;
+            assert(Has(2) && Has(3) && Has(4) && Has(8) && Has(negative), "참조 중인 복원 지점 또는 근거 삭제");
+            assert(!Has(1) && !Has(5) && !Has(6), "참조되지 않는 자동 저장 복원 지점이 남음");
+            assert(store.Load(b.Id)!.Revision == 8 && store.Load(b.Id)!.Texts[0].Text == b.Texts[0].Text, "현재 Board 손상");
+            b.Revision = 9; store.SaveCurrent(b); assert(!Has(8) && Has(9) && Has(2), "이전 자동 저장 행 누적");
+            var raw = store.Save(b); assert(!raw.Contains("\n") && DataJson.Read<Board>(raw).Texts[0].Text == b.Texts[0].Text, "저장 JSON이 들여쓰기됨 또는 읽기 실패");
+        });
+        test("저장 공간 정리: 백업 후 미참조 행 삭제·현재 Board 유지", () =>
+        {
+            string dir = Path.Combine(root, "compact"); var store = new BoardStore(dir);
+            var a = Sample(); a.Analysis = new() { SourceRevision = 3 };
+            for (long r = 1; r <= 5; r++) { a.Revision = r; a.Ink = [new() { Points = Enumerable.Range(0, 400).Select(i => new ThoughtCanvas.Sample(i, i * 2, .5f)).ToList() }]; store.Save(a); }
+            var other = Sample(); other.Id = Guid.NewGuid().ToString("N"); other.Revision = 1; store.Save(other); other.Revision = 2; store.Save(other);
+            int before = store.RevisionCount(); string backup = Path.Combine(dir, "backup.sqlite");
+            var result = store.Compact(backup);
+            assert(result.Removed == 4 && store.RevisionCount() == before - 4, $"삭제 개수 오류: {result.Removed}");
+            assert(store.LoadRevision(a.Id, 3) != null && store.LoadRevision(a.Id, 5) != null && store.LoadRevision(a.Id, 1) == null && store.LoadRevision(other.Id, 2) != null, "남겨야 할 행 삭제 또는 미참조 행 유지");
+            assert(store.Load(a.Id)!.Revision == 5 && store.Load(other.Id)!.Revision == 2, "현재 Board 손상");
+            assert(File.Exists(backup), "백업 파일 없음");
+            using (var c = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={backup};Mode=ReadOnly")) { c.Open(); using var cmd = c.CreateCommand(); cmd.CommandText = "SELECT count(*) FROM revisions"; assert(Convert.ToInt32(cmd.ExecuteScalar()) == before, "백업에 정리 전 행이 모두 없음"); }
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        });
         var auditPath = Environment.GetEnvironmentVariable("THOUGHTCANVAS_AUDIT_INPUT");
         if (!string.IsNullOrWhiteSpace(auditPath)) test("실제 저장본: 네트워크 없는 전송량 비교", () =>
         {
