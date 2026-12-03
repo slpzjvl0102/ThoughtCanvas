@@ -90,7 +90,7 @@ public partial class MainWindow : Window
     private void Error(Exception ex) { SetStatus(ex.Message); Dialogs.Message(this, "작업을 완료하지 못했습니다", ex.Message); }
     private void OnClosing(object? sender, CancelEventArgs e)
     {
-        try { if (saving) { e.Cancel = true; SetStatus("저장을 마친 뒤 다시 닫아 주세요."); return; } SaveNow(); timer.Stop(); liveSession?.Dispose(); lifetime.Cancel(); }
+        try { if (storeMaintenance) { e.Cancel = true; SetStatus("저장 공간 정리가 끝난 뒤 닫아 주세요."); return; } if (saving) { e.Cancel = true; SetStatus("저장을 마친 뒤 다시 닫아 주세요."); return; } SaveNow(); timer.Stop(); liveSession?.Dispose(); lifetime.Cancel(); }
         catch (Exception ex) { e.Cancel = true; Error(ex); }
     }
 }

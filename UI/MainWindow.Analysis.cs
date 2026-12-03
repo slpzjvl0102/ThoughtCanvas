@@ -14,7 +14,10 @@ public partial class MainWindow : Window
     {
         if (aiBusy) { SetStatus("AI 정리 중입니다."); return; }
         string key = GeminiCredentials.Resolve(settings).Key; if (key.Length == 0) { if (interactive) Dialogs.Message(this, "AI 설정 필요", "GEMINI_API_KEY 또는 GOOGLE_API_KEY 환경 변수를 설정하거나 앱 설정에 Gemini API key를 입력하세요. Model은 설정에서 변경할 수 있습니다. 자동 실행은 설정에서 켤 수 있습니다."); return; }
-        SaveNow(); var target = Surface.Board; string json = DataJson.Write(target); aiBusy = true;
+        aiBusy = true; string json; var target = Surface.Board;
+        // 정리 기준 시점은 근거로 연결되므로 복원 지점으로 남깁니다 (keepRevision).
+        try { json = await SaveForSnapshot(keepRevision: true); }
+        catch { aiBusy = false; throw; }
         Board snapshot; List<RegionData> regions;
         try { (snapshot, regions) = await RenderOffUi(() => { var board = DataJson.Read<Board>(json); return (board, ExportService.RenderRegions(board, InkNoise.Find(board))); }); }
         catch { aiBusy = false; throw; }
@@ -24,7 +27,9 @@ public partial class MainWindow : Window
             var result = await ai.Analyze(snapshot, regions, key, settings.Model, lifetime.Token, full, settings.AutoSwitchModel);
             if (Surface.Board.Id == snapshot.Id) { SaveDocumentIfNeeded(); target = Surface.Board; } else target = store.Load(snapshot.Id) ?? target;
             AiService.Apply(target, result); target.SavesSinceAi = Math.Max(0, target.SavesSinceAi - snapshot.SavesSinceAi); target.Revision++; target.ModifiedUtc = DateTime.UtcNow;
-            TopicDocuments.Refresh(target); SyncEngine.Stamp(target, settings.DeviceId); store.Save(target);
+            TopicDocuments.Refresh(target); SyncEngine.Stamp(target, settings.DeviceId);
+            // AI 응답을 기다리는 동안 자동 저장이 기준 시점 행을 정리했을 수 있으므로 다시 남깁니다 (이미 있으면 그대로).
+            store.SaveRevision(snapshot); store.Save(target);
             if (ReferenceEquals(target, Surface.Board)) { dirty = true; UpdatePanels(); if (interactive) ShowPanel(true); }
             SetStatus("AI 초안이 준비되었습니다. 검증 Panel에서 불확실한 내용을 확인하세요." + (ai.LastModel != GeminiModels.Chain(settings.Model).FirstOrDefault() ? $" (사용량 한도로 {ai.LastModel} 사용)" : ""));
         }
@@ -61,9 +66,11 @@ public partial class MainWindow : Window
     private async Task Upload(bool interactive)
     {
         if (interactive) deferredSync.Remove(Surface.Board.Id);
-        if (driveBusy) return; lastDrive = DateTime.UtcNow; SaveNow();
+        if (driveBusy) return; lastDrive = DateTime.UtcNow; driveBusy = true; string json;
+        try { json = await SaveForSnapshot(); }
+        catch { driveBusy = false; throw; }
         // 삭제 기록이 있는 Board는 Drive 폴더에 다시 올리지 않습니다 (되살아나지 않도록).
-        if (deletedBoards.ContainsKey(Surface.Board.Id) || settings.PendingBoardDeletes.ContainsKey(Surface.Board.Id)) { uploaded[Surface.Board.Id] = Surface.Board.Revision; return; } string json = DataJson.Write(Surface.Board); driveBusy = true;
+        if (deletedBoards.ContainsKey(Surface.Board.Id) || settings.PendingBoardDeletes.ContainsKey(Surface.Board.Id)) { uploaded[Surface.Board.Id] = Surface.Board.Revision; driveBusy = false; return; }
         Board snapshot; string export;
         try { (snapshot, export) = await RenderOffUi(() => { var board = DataJson.Read<Board>(json); return (board, MakeExport(board, ExportService.RenderRegions(board))); }); }
         catch { driveBusy = false; throw; }

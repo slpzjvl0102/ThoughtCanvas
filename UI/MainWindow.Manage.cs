@@ -96,4 +96,44 @@ public partial class MainWindow
         }
         store.SaveSettings(settings);
     }
+    // 저장 공간 정리 (v0.8.0): 이전 버전은 자동 저장할 때마다 Board 전체 복사본을 복원 지점으로 남겨 DB가 계속 커졌습니다.
+    // AI 정리·문서 이력이 가리키지 않아 앱에서 다시 열 수 없는 복사본만 지우고 파일을 줄입니다. 사용자가 메뉴에서 직접 실행합니다.
+    private bool storeMaintenance;
+    private async void StorageCleanupClick(object sender, RoutedEventArgs e)
+    {
+        if (storeMaintenance) return;
+        try
+        {
+            if (saving || aiBusy || driveBusy) { SetStatus("저장·AI 정리·Drive 저장이 끝난 뒤 다시 실행해 주세요."); return; }
+            SaveNow();
+            long bytes = store.DatabaseBytes(); int rows = await Task.Run(store.RevisionCount);
+            string backupPath = Path.Combine(store.Root, $"boards-정리전백업-{DateTime.Now:yyyyMMdd-HHmmss}.sqlite");
+            long free = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(store.Root))!).AvailableFreeSpace;
+            bool canBackup = free > bytes + bytes / 10 + (512L << 20);
+            string info = $"현재 저장 DB: {Size(bytes)} · 복원 지점 {rows:N0}개\n\n" +
+                "이전 버전은 자동 저장할 때마다 Board 전체 복사본을 남겨 저장이 점점 느려졌습니다.\n" +
+                "AI 정리·문서 이력이 가리키지 않아 앱에서 다시 열 수 없는 복사본만 지우고 파일 크기를 줄입니다.\n" +
+                "현재 Board·문서·AI 정리 근거·다른 기기 근거는 그대로 남습니다. 몇 분 걸릴 수 있습니다.\n\n";
+            MessageBoxResult answer;
+            if (canBackup)
+                answer = MessageBox.Show(this, info + $"정리 전에 전체 DB를 백업 파일로 남길까요? (약 {Size(bytes)} 필요, 남은 공간 {Size(free)})\n\n예: 백업 후 정리 (권장)\n아니요: 백업 없이 정리\n취소: 정리하지 않음",
+                    "저장 공간 정리", MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.Cancel);
+            else
+            {
+                answer = MessageBox.Show(this, info + $"남은 디스크 공간({Size(free)})이 부족해 백업 파일은 만들 수 없습니다. 백업 없이 정리할까요?",
+                    "저장 공간 정리", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No);
+                if (answer == MessageBoxResult.Yes) answer = MessageBoxResult.No; else answer = MessageBoxResult.Cancel;
+            }
+            if (answer == MessageBoxResult.Cancel || answer == MessageBoxResult.None) return;
+            bool backup = answer == MessageBoxResult.Yes;
+            storeMaintenance = true; IsEnabled = false; SetStatus("저장 공간 정리 중 · 창을 닫지 마세요.");
+            var result = await Task.Run(() => store.Compact(backup ? backupPath : null, step => Dispatcher.InvokeAsync(() => SetStatus($"저장 공간 정리 중 · {step} · 창을 닫지 마세요."))));
+            SetStatus($"저장 공간 정리 완료 · 복원 지점 {result.Removed:N0}개 삭제 · {Size(result.BytesBefore)} → {Size(result.BytesAfter)}");
+            Dialogs.Message(this, "저장 공간 정리 완료", $"지운 복원 지점: {result.Removed:N0}개\n크기: {Size(result.BytesBefore)} → {Size(result.BytesAfter)}" +
+                (backup ? $"\n\n정리 전 백업: {backupPath}\n문제가 없으면 이 파일은 지워도 됩니다." : ""));
+        }
+        catch (Exception ex) { Error(ex); }
+        finally { storeMaintenance = false; IsEnabled = true; }
+    }
+    private static string Size(long bytes) => bytes >= 1L << 30 ? $"{bytes / (double)(1L << 30):0.0}GB" : $"{bytes / (double)(1L << 20):0.0}MB";
 }

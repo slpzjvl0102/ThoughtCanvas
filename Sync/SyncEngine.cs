@@ -8,8 +8,9 @@ public static class SyncEngine
 {
     public static string Digest(Board b)
     {
-        var json = System.Text.Json.Nodes.JsonNode.Parse(DataJson.Write(new
-        { b.Title, b.Ink, b.Texts, b.Analysis, b.UserDocument, b.DocumentEdited, b.ProposedDocument, b.DocumentEdits, b.TopicDocuments }))!;
+        // v0.8.0: 문자열로 쓴 뒤 다시 파싱하지 않고 바로 JsonNode로 만듭니다. 해시 값은 이전과 같습니다 (자동 검증에서 비교).
+        var json = System.Text.Json.JsonSerializer.SerializeToNode(new
+        { b.Title, b.Ink, b.Texts, b.Analysis, b.UserDocument, b.DocumentEdited, b.ProposedDocument, b.DocumentEdits, b.TopicDocuments }, DataJson.CompactOptions)!;
         // Local revision numbers are reindexed on import; they are not content changes.
         void Normalize(System.Text.Json.Nodes.JsonNode? node)
         {
