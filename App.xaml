@@ -40,5 +40,99 @@
 
         <Style TargetType="PasswordBox"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/><Setter Property="Background" Value="{DynamicResource SurfaceBrush}"/><Setter Property="CaretBrush" Value="{DynamicResource TextBrush}"/></Style>
         <Style TargetType="CheckBox"><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Style>
+        <!-- Menu · ContextMenu · ToolTip: 기본 WPF 팝업은 시스템 밝은 배경을 쓰지만 글자색은 앱 TextBrush를 물려받아
+             Dark mode에서 흰 배경에 흰 글자가 됩니다. 팝업 배경·글자·hover·구분선을 모두 앱 테마 Brush로 그립니다. -->
+        <Style TargetType="Menu"><Setter Property="Background" Value="Transparent"/><Setter Property="Foreground" Value="{DynamicResource TextBrush}"/></Style>
+        <Style x:Key="{x:Static MenuItem.SeparatorStyleKey}" TargetType="Separator">
+            <Setter Property="Margin" Value="6,4"/><Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Separator"><Border Height="1" Background="{DynamicResource BorderBrush}"/></ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType="MenuItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="MenuItem">
+                <Border x:Name="ItemBorder" Background="Transparent" BorderBrush="Transparent" BorderThickness="1" CornerRadius="6" Padding="12,7" MinWidth="200" SnapsToDevicePixels="True">
+                    <Grid>
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <ContentPresenter x:Name="HeaderHost" ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="GestureText" Grid.Column="1" Text="{TemplateBinding InputGestureText}" Margin="24,0,0,0" Foreground="{DynamicResource MutedBrush}" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="SubmenuArrow" Grid.Column="2" Text="›" Margin="12,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"/>
+                        <Popup x:Name="PART_Popup" IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}" Placement="Right" HorizontalOffset="4" AllowsTransparency="True" Focusable="False" PopupAnimation="Fade">
+                            <Border Margin="0,0,8,8" Padding="4" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                                <Border.Effect><DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.28"/></Border.Effect>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="560"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" KeyboardNavigation.TabNavigation="Cycle" Grid.IsSharedSizeScope="True"/></ScrollViewer>
+                            </Border>
+                        </Popup>
+                    </Grid>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property="Role" Value="TopLevelHeader">
+                        <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+                        <Setter TargetName="ItemBorder" Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                        <Setter TargetName="ItemBorder" Property="CornerRadius" Value="8"/>
+                        <Setter TargetName="ItemBorder" Property="Padding" Value="12,8"/>
+                        <Setter TargetName="ItemBorder" Property="MinWidth" Value="0"/>
+                        <Setter TargetName="ItemBorder" Property="MinHeight" Value="36"/>
+                        <Setter TargetName="ItemBorder" Property="Margin" Value="3"/>
+                        <Setter TargetName="GestureText" Property="Visibility" Value="Collapsed"/>
+                        <Setter TargetName="PART_Popup" Property="Placement" Value="Bottom"/>
+                        <Setter TargetName="PART_Popup" Property="HorizontalOffset" Value="0"/>
+                        <Setter TargetName="PART_Popup" Property="VerticalOffset" Value="4"/>
+                    </Trigger>
+                    <Trigger Property="Role" Value="TopLevelItem">
+                        <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource SurfaceBrush}"/>
+                        <Setter TargetName="ItemBorder" Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+                        <Setter TargetName="ItemBorder" Property="CornerRadius" Value="8"/>
+                        <Setter TargetName="ItemBorder" Property="Padding" Value="12,8"/>
+                        <Setter TargetName="ItemBorder" Property="MinWidth" Value="0"/>
+                        <Setter TargetName="ItemBorder" Property="MinHeight" Value="36"/>
+                        <Setter TargetName="ItemBorder" Property="Margin" Value="3"/>
+                        <Setter TargetName="GestureText" Property="Visibility" Value="Collapsed"/>
+                    </Trigger>
+                    <Trigger Property="Role" Value="SubmenuHeader"><Setter TargetName="SubmenuArrow" Property="Visibility" Value="Visible"/></Trigger>
+                    <Trigger Property="HasItems" Value="False"><Setter TargetName="PART_Popup" Property="IsOpen" Value="False"/></Trigger>
+                    <MultiTrigger>
+                        <MultiTrigger.Conditions><Condition Property="IsHighlighted" Value="True"/><Condition Property="Role" Value="SubmenuItem"/></MultiTrigger.Conditions>
+                        <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource SelectedBrush}"/>
+                    </MultiTrigger>
+                    <MultiTrigger>
+                        <MultiTrigger.Conditions><Condition Property="IsHighlighted" Value="True"/><Condition Property="Role" Value="SubmenuHeader"/></MultiTrigger.Conditions>
+                        <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource SelectedBrush}"/>
+                    </MultiTrigger>
+                    <MultiTrigger>
+                        <MultiTrigger.Conditions><Condition Property="IsHighlighted" Value="True"/><Condition Property="Role" Value="TopLevelHeader"/></MultiTrigger.Conditions>
+                        <Setter TargetName="ItemBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                    </MultiTrigger>
+                    <MultiTrigger>
+                        <MultiTrigger.Conditions><Condition Property="IsHighlighted" Value="True"/><Condition Property="Role" Value="TopLevelItem"/></MultiTrigger.Conditions>
+                        <Setter TargetName="ItemBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                    </MultiTrigger>
+                    <Trigger Property="IsSubmenuOpen" Value="True"><Setter TargetName="ItemBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+                    <Trigger Property="IsChecked" Value="True"><Setter TargetName="ItemBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
+                    <Trigger Property="IsEnabled" Value="False"><Setter TargetName="ItemBorder" Property="Opacity" Value="0.45"/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType="ContextMenu">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="FontFamily" Value="Malgun Gothic"/><Setter Property="FontSize" Value="13"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ContextMenu">
+                <Border Margin="0,0,8,8" Padding="4" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="8">
+                    <Border.Effect><DropShadowEffect BlurRadius="10" ShadowDepth="2" Opacity="0.28"/></Border.Effect>
+                    <ScrollViewer VerticalScrollBarVisibility="Auto"><ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle"/></ScrollViewer>
+                </Border>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType="ToolTip">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="FontFamily" Value="Malgun Gothic"/><Setter Property="FontSize" Value="12"/>
+            <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ToolTip">
+                <Border Margin="0,0,6,6" Padding="10,6" Background="{DynamicResource SurfaceBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="6">
+                    <Border.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="2" Opacity="0.25"/></Border.Effect>
+                    <ContentPresenter/>
+                </Border>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
     </Application.Resources>
 </Application>

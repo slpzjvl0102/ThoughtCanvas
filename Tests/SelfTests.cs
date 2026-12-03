@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using System.Windows;
 using System.Windows.Ink;
 using System.Windows.Media;
@@ -371,6 +371,32 @@ public static class SelfTests
             bool whiteText = false;
             for (int y = 82; y < 120; y++) for (int x = 20; x < 200; x++) { int p = (y * 320 + x) * 4; if (dark[p] > 245 && dark[p + 1] > 245 && dark[p + 2] > 245) whiteText = true; }
             Assert(whiteText && restored.SequenceEqual(light) && DataJson.Write(b) == original, "Text 전환 또는 원본 복원 실패");
+        });
+        Test("Dark mode: 작업 메뉴·ContextMenu 배경과 글자가 테마를 따라 읽힘", () =>
+        {
+            var res = Application.Current.Resources; string[] keys = ["SurfaceBrush", "TextBrush", "BorderBrush", "SelectedBrush"];
+            var saved = keys.Select(k => res[k]).ToArray();
+            try
+            {
+                foreach (var (key, color) in keys.Zip(new[] { "#20262E", "#FFFFFF", "#38444D", "#315B56" })) res[key] = new SolidColorBrush((Color)ColorConverter.ConvertFromString(color));
+                var menu = new System.Windows.Controls.ContextMenu();
+                menu.Items.Add(new System.Windows.Controls.MenuItem { Header = "전체 원본 재분석 WWWW" }); menu.Items.Add(new System.Windows.Controls.Separator()); menu.Items.Add(new System.Windows.Controls.MenuItem { Header = "업데이트 확인 WWWW" });
+                menu.Measure(new Size(400, 300)); menu.Arrange(new Rect(menu.DesiredSize)); menu.UpdateLayout();
+                int w = (int)Math.Ceiling(menu.ActualWidth), h = (int)Math.Ceiling(menu.ActualHeight); Assert(w > 100 && h > 40, $"메뉴 크기 이상 {w}x{h}");
+                var image = new System.Windows.Media.Imaging.RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32); image.Render(menu);
+                var px = new byte[w * h * 4]; image.CopyPixels(px, w * 4, 0);
+                int bright = 0, light = 0, opaque = 0;
+                for (int i = 0; i < px.Length; i += 4)
+                {
+                    if (px[i + 3] < 250) continue; opaque++;
+                    int luma = (px[i] + px[i + 1] + px[i + 2]) / 3;
+                    if (luma > 200) bright++; else if (luma > 120) light++;
+                }
+                var first = (System.Windows.Controls.MenuItem)menu.Items[0];
+                Assert(first.Role == System.Windows.Controls.MenuItemRole.SubmenuItem && first.Foreground is SolidColorBrush fg && fg.Color == Colors.White, "메뉴 항목 글자색이 TextBrush를 따르지 않음");
+                Assert(opaque > 0 && bright > 30 && bright < opaque / 4, $"어두운 배경 위 밝은 글자가 아님 (bright {bright}, light {light}, opaque {opaque})");
+            }
+            finally { for (int i = 0; i < keys.Length; i++) res[keys[i]] = saved[i]; }
         });
         Test("S Pen Button: 누름 1회·유지·해제·다음 누름", () =>
         {
