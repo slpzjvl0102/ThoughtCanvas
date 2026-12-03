@@ -87,6 +87,8 @@ public class AiRequestMetrics
     public int ImagesSent { get; set; }
     public int ImagesReused { get; set; }
     public int HistorySnapshotsOmitted { get; set; }
+    public int InkOmitted { get; set; }
+    public bool PartialOutput { get; set; }
     public int? PromptTokens { get; set; }
     public int? OutputTokens { get; set; }
     public int? ThoughtTokens { get; set; }

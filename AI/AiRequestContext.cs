@@ -11,10 +11,13 @@ public sealed class AiRequestContext
     public Dictionary<string, string> DecodeIds { get; } = [];
     public HashSet<string> ReusedSourceIds { get; } = [];
     public AiRequestMetrics Metrics { get; } = new();
+    // 부분 갱신 (v0.8.1): true면 바뀐 Topic만 출력하도록 요청합니다. RequiredTopics는 반드시 다시 써야 하는 Topic입니다.
+    public bool Partial { get; private set; }
+    public List<string> RequiredTopics { get; } = [];
     private static readonly JsonSerializerOptions Compact = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     public static string Json(object? value) => JsonSerializer.Serialize(value, Compact);
     public static string Fingerprint(RegionData r) => Convert.ToHexString(SHA256.HashData(r.Png.Concat(Encoding.UTF8.GetBytes(Json(new { r.X, r.Y, r.Size, r.SourceIds }))).ToArray()));
-    public static AiRequestContext Build(Board board, List<RegionData> regions, bool full = false)
+    public static AiRequestContext Build(Board board, List<RegionData> regions, bool full = false, bool allowPartial = true)
     {
         var context = new AiRequestContext(); var noise = InkNoise.Find(board);
         var ids = board.AllSourceIds().Concat(board.Analysis?.Ideas.SelectMany(i => i.SourceIds) ?? []).Concat(board.Analysis?.Reviews.SelectMany(r => r.SourceIds) ?? []).Distinct().ToList();
@@ -37,30 +40,47 @@ public sealed class AiRequestContext
             if (i.Points.Count == 0) return new double[] { 0, 0, 0, 0 };
             return new[] { i.Points.Min(p => p.X), i.Points.Min(p => p.Y), i.Points.Max(p => p.X), i.Points.Max(p => p.Y) }.Select(x => Math.Round(x, 2)).ToArray();
         }
+        var covered = (board.Analysis?.Ideas.SelectMany(i => i.SourceIds) ?? []).ToHashSet();
+        var reviewSources = (board.Analysis?.Reviews.SelectMany(r => r.SourceIds) ?? []).ToHashSet();
+        bool unresolvedGlobal = board.Analysis?.Reviews.Any(r => !r.Resolved && r.SourceIds.Count == 0) == true;
+        var plan = regions.Select(region =>
+        {
+            string hash = Fingerprint(region);
+            bool reuse = !full && !unresolvedGlobal && region.SourceIds.All(covered.Contains) && !region.SourceIds.Any(reviewSources.Contains)
+                && board.Analysis?.RegionFingerprints.GetValueOrDefault(region.Name) == hash;
+            return (Region: region, Hash: hash, Reuse: reuse);
+        }).ToList();
+        // 입력 축소 (v0.8.1): 바뀌지 않은 구역에만 있는 획은 위치 목록을 보내지 않습니다. 그 내용은 PreviousStructuredContext에 있습니다.
+        var changedSources = plan.Where(p => !p.Reuse).SelectMany(p => p.Region.SourceIds).ToHashSet();
+        bool anyReuse = plan.Any(p => p.Reuse);
+        var ink = board.Ink.Where(i => !noise.Contains(i.Id) && (!anyReuse || changedSources.Contains(i.Id))).ToList();
+        context.Metrics.InkOmitted = board.Ink.Count(i => !noise.Contains(i.Id)) - ink.Count;
+        var pending = board.ProposedDocument == board.UserDocument || board.ProposedDocument == board.Analysis?.Document ? null : board.ProposedDocument;
+        context.Partial = allowPartial && anyReuse && board.Analysis != null && !unresolvedGlobal && !board.DocumentEdited && pending == null && !alternatives.Any();
+        if (context.Partial) context.RequiredTopics.AddRange(PartialUpdate.RequiredTopics(board, changedSources));
+        context.Metrics.PartialOutput = context.Partial;
         var manifest = new
         {
             board.Title, board.Revision,
             CoordinateFormat = "Ink bounds: [left,top,right,bottom], global canvas coordinates. Source IDs are request-local aliases; return them exactly.",
-            Ink = board.Ink.Where(i => !noise.Contains(i.Id)).Select(i => new { Id = A(i.Id), ParentId = i.ParentId == null ? null : A(i.ParentId), Bounds = Box(i), i.Color }),
+            OutputMode = context.Partial ? "partial" : "full",
+            RequiredTopics = context.Partial ? context.RequiredTopics : null,
+            InkNote = context.Metrics.InkOmitted > 0 ? "Ink of unchanged regions is omitted; rely on PreviousStructuredContext for it." : null,
+            Ink = ink.Select(i => new { Id = A(i.Id), ParentId = i.ParentId == null ? null : A(i.ParentId), Bounds = Box(i), i.Color }),
             Texts = board.Texts.Select(t => new { Id = A(t.Id), t.X, t.Y, t.Width, t.FontSize, t.Text }),
             PreviousStructuredContext = previous,
             CurrentDocument = string.IsNullOrEmpty(board.UserDocument) ? board.Analysis?.Document : board.UserDocument,
             UserEditedDocument = board.DocumentEdited,
             TopicDocuments = board.TopicDocuments.Where(d => d.Edited).Select(d => new { d.Topic, d.Text, d.Archived }),
             AlternativeDocuments = alternatives,
-            PendingDocumentProposal = board.ProposedDocument == board.UserDocument || board.ProposedDocument == board.Analysis?.Document ? null : board.ProposedDocument
+            PendingDocumentProposal = pending
         };
         void AddText(object data) { string text = Json(data); context.Metrics.InputCharacters += text.Length; context.Parts.Add(new { text }); }
         AddText(manifest);
         context.Metrics.HistorySnapshotsOmitted = board.DocumentEdits.Count(e => e.Origin is "user_document" or "history_restore");
-        var covered = (board.Analysis?.Ideas.SelectMany(i => i.SourceIds) ?? []).ToHashSet();
-        var reviewSources = (board.Analysis?.Reviews.SelectMany(r => r.SourceIds) ?? []).ToHashSet();
-        bool unresolvedGlobal = board.Analysis?.Reviews.Any(r => !r.Resolved && r.SourceIds.Count == 0) == true;
-        foreach (var region in regions)
+        foreach (var (region, hash, reuse) in plan)
         {
-            string hash = Fingerprint(region); context.Fingerprints[region.Name] = hash;
-            bool reuse = !full && !unresolvedGlobal && region.SourceIds.All(covered.Contains) && !region.SourceIds.Any(reviewSources.Contains)
-                && board.Analysis?.RegionFingerprints.GetValueOrDefault(region.Name) == hash;
+            context.Fingerprints[region.Name] = hash;
             AddText(new { Region = region.Name, region.X, region.Y, region.Size, SourceIds = region.SourceIds.Select(A), Image = reuse ? "unchanged; use previous structured context" : "attached" });
             if (reuse) { context.Metrics.ImagesReused++; context.ReusedSourceIds.UnionWith(region.SourceIds); }
             else { context.Parts.Add(new { inlineData = new { mimeType = "image/png", data = Convert.ToBase64String(region.Png) } }); context.Metrics.ImagesSent++; }
