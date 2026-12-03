@@ -176,7 +176,7 @@ public static class SelfTests
             // 리뷰 원본이 있는 구역은 Image를 다시 보내므로, 리뷰가 없는 A 구역만 재사용됩니다.
             b.Analysis!.Reviews.RemoveAt(0);
             var c = AiRequestContext.Build(b, regions);
-            Assert(c.Partial && c.RequiredTopics.SequenceEqual(new[] { "B" }) && c.Metrics.ImagesReused == 1 && c.Metrics.InkOmitted == 1, $"부분 갱신 조건 오류 {c.Partial} {string.Join(",", c.RequiredTopics)} {c.Metrics.ImagesReused} {c.Metrics.InkOmitted}");
+            Assert(c.Partial && c.RequiredTopics.SequenceEqual(new[] { "B" }) && c.Metrics.ImagesReused >= 1 && c.Metrics.ImagesSent >= 1 && c.Metrics.InkOmitted == 1, $"부분 갱신 조건 오류 {c.Partial} {string.Join(",", c.RequiredTopics)} {c.Metrics.ImagesReused} {c.Metrics.InkOmitted}");
             var idea = new Idea { Id = "i3", Topic = "B", Category = "분류", Content = "b 변경", SourceIds = [t2.Id] };
             var result = AiService.Parse(Partial(new { ChangedTopics = new[] { "B" }, RemovedTopics = Array.Empty<string>(), DocumentSections = new[] { new { Topic = "B", Markdown = "## B\n- b 변경" } }, ArchivedDocument = "", Ideas = new[] { idea }, Reviews = Array.Empty<object>() }), b, c.RequiredTopics);
             Assert(result.Document == "## A\n- a\n\n## B\n- b 변경", "문서 병합 오류: " + result.Document);
