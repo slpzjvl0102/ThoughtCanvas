@@ -16,7 +16,8 @@ public partial class MainWindow : Window
         updating = true; var b = Surface.Board; DocumentEditor.Text = b.UserDocument; documentDirty = false;
         ArchiveEditor.Text = b.Analysis?.ArchivedDocument ?? "취소·보류한 아이디어는 AI 정리 후 맥락과 함께 표시됩니다.";
         AnalysisInfo.Text = b.Analysis == null ? "API 설정 후 ‘지금 정리’를 실행하세요." : $"AI 기준 v{b.Analysis.SourceRevision} · 현재 v{b.Revision} · {b.Analysis.CreatedUtc.ToLocalTime():MM/dd HH:mm}";        if (b.Analysis?.RequestMetrics is { } usage)
-            AnalysisInfo.Text += $"\n입력 Token {usage.PromptTokens?.ToString("N0") ?? "미제공"} · 이미지 {usage.ImagesSent}장 / 재사용 {usage.ImagesReused}장\n전송 본문 {usage.InputCharacters:N0}자 · 과거 문서 {usage.HistorySnapshotsOmitted}개 전송 생략";
+            AnalysisInfo.Text += $"\n입력 Token {usage.PromptTokens?.ToString("N0") ?? "미제공"} · 이미지 {usage.ImagesSent}장 / 재사용 {usage.ImagesReused}장\n전송 본문 {usage.InputCharacters:N0}자 · 과거 문서 {usage.HistorySnapshotsOmitted}개 전송 생략"
+                + $"\n{(usage.PartialOutput ? "부분 갱신 (바뀐 Topic만 작성)" : "전체 작성")} · 획 목록 {usage.InkOmitted:N0}개 생략 · 출력 Token {usage.OutputTokens?.ToString("N0") ?? "미제공"}";
         ReviewList.ItemsSource = b.Analysis?.Reviews; int count = b.Analysis?.Reviews.Count(r => !r.Resolved) ?? 0; ReviewTab.Header = $"검증 {count}"; PanelToggle.Content = $"문서 · 검증 {count}";
         ProposalButton.Visibility = b.ProposedDocument == null ? Visibility.Collapsed : Visibility.Visible;
         TopicFilter.ItemsSource = new[] { "모든 대주제" }.Concat(SearchCandidates().Select(i => i.Idea.Topic).Distinct()); TopicFilter.SelectedIndex = 0;

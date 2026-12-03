@@ -152,6 +152,52 @@ public static class SelfTests
             catch (InvalidOperationException ex) { stopped = ex.Message.Contains("100개 구역"); }
             Assert(stopped, "상한 초과 시 중단하지 않음");
         });
+        Test("부분 갱신: 문서 Section 교체·삭제·추가", () =>
+        {
+            string merged = PartialUpdate.MergeDocument("요약\n\n## A\n- a1\n\n## **B**\n### 세부\n- b1\n\n## C\n- c1",
+                [new() { Topic = "B", Markdown = "## B\n- b2" }, new() { Topic = "D", Markdown = "- d1" }], new HashSet<string> { "B", "D" }, new HashSet<string> { "C" });
+            Assert(merged == "요약\n\n## A\n- a1\n\n## B\n- b2\n\n## D\n- d1", "문서 병합 오류: " + merged);
+        });
+        (Board Board, List<RegionData> Regions, TextItem Changed) PartialSample()
+        {
+            var t1 = new TextItem { Text = "왼쪽 내용", X = 100, Y = 300 }; var t2 = new TextItem { Text = "오른쪽 내용", X = 5000, Y = 100 };
+            var b = new Board { Revision = 3, Ink = [Line()], Texts = [t1, t2] };
+            var regions = ExportService.RenderRegions(b);
+            b.Analysis = new() { SourceRevision = 2, Document = "## A\n- a\n\n## B\n- b", RegionFingerprints = AiRequestContext.Build(b, regions).Fingerprints,
+                Ideas = [new() { Id = "i1", Topic = "A", Content = "a", SourceIds = [b.Ink[0].Id, t1.Id], SourceRevision = 2 }, new() { Id = "i2", Topic = "B", Content = "b", SourceIds = [t2.Id], SourceRevision = 2 }],
+                Reviews = [new() { Kind = "word", Question = "A 확인", SourceIds = [t1.Id] }, new() { Kind = "word", Question = "B 확인", SourceIds = [t2.Id] }] };
+            b.UserDocument = b.Analysis.Document; t2.Text += " 변경";
+            return (b, ExportService.RenderRegions(b), t2);
+        }
+        string Partial(object value) => WrapResponse(new(), raw: JsonSerializer.Serialize(value));
+        Test("부분 갱신: 바뀐 구역의 Topic만 다시 쓰고 나머지 유지, 획 목록 생략", () =>
+        {
+            var (b, regions, t2) = PartialSample();
+            // 리뷰 원본이 있는 구역은 Image를 다시 보내므로, 리뷰가 없는 A 구역만 재사용됩니다.
+            b.Analysis!.Reviews.RemoveAt(0);
+            var c = AiRequestContext.Build(b, regions);
+            Assert(c.Partial && c.RequiredTopics.SequenceEqual(new[] { "B" }) && c.Metrics.ImagesReused == 1 && c.Metrics.InkOmitted == 1, $"부분 갱신 조건 오류 {c.Partial} {string.Join(",", c.RequiredTopics)} {c.Metrics.ImagesReused} {c.Metrics.InkOmitted}");
+            var idea = new Idea { Id = "i3", Topic = "B", Category = "분류", Content = "b 변경", SourceIds = [t2.Id] };
+            var result = AiService.Parse(Partial(new { ChangedTopics = new[] { "B" }, RemovedTopics = Array.Empty<string>(), DocumentSections = new[] { new { Topic = "B", Markdown = "## B\n- b 변경" } }, ArchivedDocument = "", Ideas = new[] { idea }, Reviews = Array.Empty<object>() }), b, c.RequiredTopics);
+            Assert(result.Document == "## A\n- a\n\n## B\n- b 변경", "문서 병합 오류: " + result.Document);
+            Assert(result.Ideas.Select(i => i.Id).Order().SequenceEqual(new[] { "i1", "i3" }) && result.Ideas.Single(i => i.Id == "i1").SourceRevision == 2 && result.Ideas.Single(i => i.Id == "i3").SourceRevision == 3, "Idea 병합 오류");
+            Assert(!result.Reviews.Any(r => r.Question == "B 확인"), "바뀐 Topic의 이전 검증 유지");
+            bool rejected = false;
+            try { AiService.Parse(Partial(new { ChangedTopics = Array.Empty<string>(), RemovedTopics = Array.Empty<string>(), DocumentSections = Array.Empty<object>(), ArchivedDocument = "", Ideas = Array.Empty<object>(), Reviews = Array.Empty<object>() }), b, c.RequiredTopics); }
+            catch (PartialMergeException) { rejected = true; }
+            Assert(rejected, "바뀐 Topic 누락을 허용함");
+            Assert(!AiRequestContext.Build(b, regions, allowPartial: false).Partial && !AiRequestContext.Build(b, regions, full: true).Partial, "전체 출력 강제 실패");
+            b.DocumentEdited = true; Assert(!AiRequestContext.Build(b, regions).Partial, "사용자 편집 문서에서 부분 갱신");
+        });
+        Test("부분 갱신: 규칙을 어긴 응답은 전체 출력으로 한 번 다시 요청", () =>
+        {
+            var (b, regions, t2) = PartialSample(); b.Analysis!.Reviews.RemoveAt(0);
+            var full = new AnalysisResult { Document = "## A\n- a\n\n## B\n- b 변경", Ideas = [new() { Id = "i1", Topic = "A", Content = "a", SourceIds = [b.Ink[0].Id, b.Texts[0].Id] }, new() { Id = "i3", Topic = "B", Content = "b 변경", SourceIds = [t2.Id] }] };
+            var handler = new FixtureHandler(t2.Id) { Respond = _ => WrapResponse(full) };
+            var result = Task.Run(() => new AiService(new System.Net.Http.HttpClient(handler)).Analyze(b, regions, "fixture-key", Settings.DefaultModel, CancellationToken.None)).GetAwaiter().GetResult();
+            Assert(handler.Bodies.Count == 2 && handler.Bodies[0].Contains("PARTIAL OUTPUT MODE") && !handler.Bodies[1].Contains("PARTIAL OUTPUT MODE"), $"전체 출력 재요청 오류 {handler.Bodies.Count}");
+            Assert(result.Document == full.Document && result.Ideas.Count == 2 && result.RequestMetrics?.PartialOutput == false, "재요청 결과 오류");
+        });
         Test("Gemini 오류: 차단·빈 응답·부분 JSON·잘못된 분류 거부, thought 제외", () =>
         {
             var b = new Board();
@@ -420,15 +466,17 @@ public static class SelfTests
         public System.Net.HttpStatusCode Status { get; set; } = System.Net.HttpStatusCode.OK;
         public string? ExhaustedModel { get; set; }
         public string[] Models { get; set; } = [];
+        public Func<int, string>? Respond { get; set; }
+        public List<string> Bodies { get; } = [];
         protected override async Task<System.Net.Http.HttpResponseMessage> SendAsync(System.Net.Http.HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (request.Method == System.Net.Http.HttpMethod.Get)
                 return new(System.Net.HttpStatusCode.OK) { Content = new System.Net.Http.StringContent(JsonSerializer.Serialize(new { models = Models.Select(m => new { name = "models/" + m, supportedGenerationMethods = new[] { "generateContent" } }) })) };
-            RequestBody = await request.Content!.ReadAsStringAsync(cancellationToken);
+            RequestBody = await request.Content!.ReadAsStringAsync(cancellationToken); Bodies.Add(RequestBody);
             Url = request.RequestUri!.ToString(); Key = request.Headers.GetValues("x-goog-api-key").Single(); HasAuthorization = request.Headers.Authorization != null;
             var result = new AnalysisResult { Document = "Draw 분석", Ideas = [new() { Id = "i1", Content = "Draw", SourceIds = [id] }] };
             var status = ExhaustedModel != null && Url.Contains("/models/" + ExhaustedModel) ? System.Net.HttpStatusCode.TooManyRequests : Status;
-            var payload = status == System.Net.HttpStatusCode.OK ? WrapResponse(result) : JsonSerializer.Serialize(new { error = new { message = "test error fixture-key" } });
+            var payload = status == System.Net.HttpStatusCode.OK ? Respond?.Invoke(Bodies.Count) ?? WrapResponse(result) : JsonSerializer.Serialize(new { error = new { message = "test error fixture-key" } });
             return new(status) { Content = new System.Net.Http.StringContent(payload) };
         }
     }
