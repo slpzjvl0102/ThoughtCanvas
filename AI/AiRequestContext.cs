@@ -19,7 +19,7 @@ public sealed class AiRequestContext
     public static string Fingerprint(RegionData r) => Convert.ToHexString(SHA256.HashData(r.Png.Concat(Encoding.UTF8.GetBytes(Json(new { r.X, r.Y, r.Size, r.SourceIds }))).ToArray()));
     public static AiRequestContext Build(Board board, List<RegionData> regions, bool full = false, bool allowPartial = true, bool omitInk = true)
     {
-        var context = new AiRequestContext(); var noise = InkNoise.Find(board);
+        var context = new AiRequestContext(); var noise = InkNoise.Find(board); var shapes = InkLines.Classify(board);
         var ids = board.AllSourceIds().Concat(board.Analysis?.Ideas.SelectMany(i => i.SourceIds) ?? []).Concat(board.Analysis?.Reviews.SelectMany(r => r.SourceIds) ?? []).Distinct().ToList();
         var alias = ids.Select((id, index) => (id, name: "s" + index)).ToDictionary(x => x.id, x => x.name);
         foreach (var pair in alias) context.DecodeIds[pair.Value] = pair.Key;
@@ -63,10 +63,14 @@ public sealed class AiRequestContext
         {
             board.Title, board.Revision,
             CoordinateFormat = "Ink bounds: [left,top,right,bottom], global canvas coordinates. Source IDs are request-local aliases; return them exactly.",
+            ShapeNote = shapes.Count > 0 ? "Ink Shape is an app-computed hint for long straight strokes: underline = straight line below text (emphasis); table_or_grid_line = crosses or touches a perpendicular straight line (table/grid rule or border); line = other long straight stroke (divider, connector, or possibly a strike-through). underline and table_or_grid_line are never strike-throughs." : null,
             OutputMode = context.Partial ? "partial" : "full",
             RequiredTopics = context.Partial ? context.RequiredTopics : null,
             InkNote = context.Metrics.InkOmitted > 0 ? "Ink of unchanged regions is omitted; rely on PreviousStructuredContext for it." : null,
-            Ink = ink.Select(i => new { Id = A(i.Id), ParentId = i.ParentId == null ? null : A(i.ParentId), Bounds = Box(i), i.Color }),
+            // 길고 곧은 획에는 모양 힌트를 붙입니다 (v0.8.5). 밑줄·표 선을 취소선으로 오인하지 않게 하기 위함이며, 힌트 없는 획은 이전과 같은 형식입니다.
+            Ink = ink.Select(i => shapes.TryGetValue(i.Id, out var shape)
+                ? (object)new { Id = A(i.Id), ParentId = i.ParentId == null ? null : A(i.ParentId), Bounds = Box(i), i.Color, Shape = shape }
+                : new { Id = A(i.Id), ParentId = i.ParentId == null ? null : A(i.ParentId), Bounds = Box(i), i.Color }),
             Texts = board.Texts.Select(t => new { Id = A(t.Id), t.X, t.Y, t.Width, t.FontSize, t.Text }),
             PreviousStructuredContext = previous,
             CurrentDocument = string.IsNullOrEmpty(board.UserDocument) ? board.Analysis?.Document : board.UserDocument,
