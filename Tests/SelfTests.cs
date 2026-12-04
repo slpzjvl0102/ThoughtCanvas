@@ -57,7 +57,7 @@ public static class SelfTests
         Test("AI 출처 검증: 임의 ID 거부, 누락 요소 검증 요청", () =>
         {
             var b = new Board { Revision = 9, Ink = [Line()] }; string Wrap(AnalysisResult a) => WrapResponse(a);
-            bool rejected = false; try { AiService.Parse(Wrap(new() { Ideas = [new() { Id = "i", SourceIds = ["invented"] }] }), b); } catch (InvalidDataException) { rejected = true; }
+            bool rejected = false; try { AiService.Parse(Wrap(new() { Ideas = [new() { Id = "i", SourceIds = ["invented"] }] }), b); } catch (SourceIdException) { rejected = true; }
             Assert(rejected, "조작된 원본 ID 허용"); var result = AiService.Parse(Wrap(new() { Document = "초안" }), b); Assert(result.Reviews.Single().SourceIds.Contains(b.Ink[0].Id), "누락된 요소가 숨겨짐");
             rejected = false; try { AiService.Parse("{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}", b); } catch (InvalidDataException) { rejected = true; } Assert(rejected, "불완전 응답 허용");
         });
@@ -197,6 +197,32 @@ public static class SelfTests
             var result = Task.Run(() => new AiService(new System.Net.Http.HttpClient(handler)).Analyze(b, regions, "fixture-key", Settings.DefaultModel, CancellationToken.None)).GetAwaiter().GetResult();
             Assert(handler.Bodies.Count == 2 && handler.Bodies[0].Contains("PARTIAL OUTPUT MODE") && !handler.Bodies[1].Contains("PARTIAL OUTPUT MODE"), $"전체 출력 재요청 오류 {handler.Bodies.Count}");
             Assert(result.Document == full.Document && result.Ideas.Count == 2 && result.RequestMetrics?.PartialOutput == false, "재요청 결과 오류");
+        });
+        Test("원본 ID: 없는 ID만 빼고 받기, alias 대소문자 허용", () =>
+        {
+            var b = new Board { Revision = 4, Ink = [Line()] };
+            var result = AiService.Parse(WrapResponse(new() { Document = "d", Ideas = [new() { Id = "i", SourceIds = [b.Ink[0].Id, "invented"] }], Reviews = [new() { Kind = "word", Question = "q", SourceIds = ["invented", b.Ink[0].Id] }] }), b);
+            Assert(result.Ideas.Single().SourceIds.SequenceEqual(new[] { b.Ink[0].Id }) && result.Reviews.Any(r => r.Question == "q" && r.SourceIds.SequenceEqual(new[] { b.Ink[0].Id })), "없는 원본 ID가 남음");
+            bool rejected = false; try { AiService.Parse(WrapResponse(new() { Ideas = [new() { Id = "i", SourceIds = [b.Ink[0].Id] }], Reviews = [new() { Kind = "word", Question = "q", SourceIds = ["invented"] }] }), b); } catch (SourceIdException) { rejected = true; }
+            Assert(rejected, "원본이 하나도 없는 검증 항목 허용");
+            var c = AiRequestContext.Build(b, ExportService.RenderRegions(b)); string alias = c.DecodeIds.Single(p => p.Value == b.Ink[0].Id).Key;
+            var decoded = AiService.Parse(c.DecodeResponse(WrapResponse(new() { Document = "d", Ideas = [new() { Id = "i", SourceIds = [" " + alias.ToUpperInvariant() + " "] }] })), b);
+            Assert(decoded.Ideas.Single().SourceIds.SequenceEqual(new[] { b.Ink[0].Id }), "alias 대소문자·공백 해석 실패");
+        });
+        Test("원본 ID: 획 목록 생략 요청에서 없는 ID를 받으면 모든 획 목록·전체 출력으로 다시 요청", () =>
+        {
+            var (b, regions, t2) = PartialSample(); b.Analysis!.Reviews.RemoveAt(0);
+            var bad = new { ChangedTopics = new[] { "B" }, RemovedTopics = Array.Empty<string>(), DocumentSections = new[] { new { Topic = "B", Markdown = "## B\n- b 변경" } }, ArchivedDocument = "",
+                Ideas = new[] { new Idea { Id = "i3", Topic = "B", Category = "분류", Content = "b 변경", SourceIds = ["s999"] } }, Reviews = Array.Empty<object>() };
+            var full = new AnalysisResult { Document = "## A\n- a\n\n## B\n- b 변경", Ideas = [new() { Id = "i1", Topic = "A", Content = "a", SourceIds = [b.Ink[0].Id, b.Texts[0].Id] }, new() { Id = "i3", Topic = "B", Content = "b 변경", SourceIds = [t2.Id] }] };
+            var handler = new FixtureHandler(t2.Id) { Respond = n => n == 1 ? Partial(bad) : WrapResponse(full) };
+            var result = Task.Run(() => new AiService(new System.Net.Http.HttpClient(handler)).Analyze(b, regions, "fixture-key", Settings.DefaultModel, CancellationToken.None)).GetAwaiter().GetResult();
+            Assert(handler.Bodies.Count == 2 && handler.Bodies[0].Contains("Ink of unchanged regions is omitted") && !handler.Bodies[1].Contains("Ink of unchanged regions is omitted") && !handler.Bodies[1].Contains("PARTIAL OUTPUT MODE"), $"재요청 형태 오류 {handler.Bodies.Count}");
+            Assert(result.Document == full.Document && result.RequestMetrics?.InkOmitted == 0 && result.RequestMetrics?.PartialOutput == false, "재요청 결과 오류");
+            handler = new FixtureHandler(t2.Id) { Respond = n => n == 1 ? Partial(bad) : WrapResponse(new() { Document = full.Document, Ideas = [new() { Id = "i3", Topic = "B", Content = "b 변경", SourceIds = ["s999"] }] }) }; bool failed = false;
+            try { Task.Run(() => new AiService(new System.Net.Http.HttpClient(handler)).Analyze(b, regions, "fixture-key", Settings.DefaultModel, CancellationToken.None)).GetAwaiter().GetResult(); }
+            catch (InvalidDataException ex) { failed = ex.Message.Contains("유효하지 않은 원본 ID"); }
+            Assert(failed && handler.Bodies.Count == 2, $"재요청 실패 처리 오류 {handler.Bodies.Count}");
         });
         Test("Gemini 오류: 차단·빈 응답·부분 JSON·잘못된 분류 거부, thought 제외", () =>
         {
