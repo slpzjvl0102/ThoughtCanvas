@@ -17,7 +17,7 @@ public sealed class AiRequestContext
     private static readonly JsonSerializerOptions Compact = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     public static string Json(object? value) => JsonSerializer.Serialize(value, Compact);
     public static string Fingerprint(RegionData r) => Convert.ToHexString(SHA256.HashData(r.Png.Concat(Encoding.UTF8.GetBytes(Json(new { r.X, r.Y, r.Size, r.SourceIds }))).ToArray()));
-    public static AiRequestContext Build(Board board, List<RegionData> regions, bool full = false, bool allowPartial = true)
+    public static AiRequestContext Build(Board board, List<RegionData> regions, bool full = false, bool allowPartial = true, bool omitInk = true)
     {
         var context = new AiRequestContext(); var noise = InkNoise.Find(board);
         var ids = board.AllSourceIds().Concat(board.Analysis?.Ideas.SelectMany(i => i.SourceIds) ?? []).Concat(board.Analysis?.Reviews.SelectMany(r => r.SourceIds) ?? []).Distinct().ToList();
@@ -53,7 +53,7 @@ public sealed class AiRequestContext
         // 입력 축소 (v0.8.1): 바뀌지 않은 구역에만 있는 획은 위치 목록을 보내지 않습니다. 그 내용은 PreviousStructuredContext에 있습니다.
         var changedSources = plan.Where(p => !p.Reuse).SelectMany(p => p.Region.SourceIds).ToHashSet();
         bool anyReuse = plan.Any(p => p.Reuse);
-        var ink = board.Ink.Where(i => !noise.Contains(i.Id) && (!anyReuse || changedSources.Contains(i.Id))).ToList();
+        var ink = board.Ink.Where(i => !noise.Contains(i.Id) && (!anyReuse || !omitInk || changedSources.Contains(i.Id))).ToList();
         context.Metrics.InkOmitted = board.Ink.Count(i => !noise.Contains(i.Id)) - ink.Count;
         var pending = board.ProposedDocument == board.UserDocument || board.ProposedDocument == board.Analysis?.Document ? null : board.ProposedDocument;
         context.Partial = allowPartial && anyReuse && board.Analysis != null && !unresolvedGlobal && !board.DocumentEdited && pending == null && !alternatives.Any();
@@ -109,7 +109,8 @@ public sealed class AiRequestContext
             var textParts = parts.OfType<JsonObject>().Where(p => p["thought"]?.GetValue<bool>() != true && p["text"] != null).ToList();
             if (textParts.Count == 0) continue;
             var structured = JsonNode.Parse(string.Concat(textParts.Select(p => p["text"]!.GetValue<string>())));
-            RewriteSources(structured, id => DecodeIds.GetValueOrDefault(id, id));
+            // AI가 alias를 대문자·공백과 함께 돌려주는 경우도 같은 원본으로 읽습니다 (v0.8.4).
+            RewriteSources(structured, id => DecodeIds.GetValueOrDefault(id.Trim().ToLowerInvariant(), id.Trim()));
             textParts[0]["text"] = structured?.ToJsonString(); foreach (var part in textParts.Skip(1)) part["text"] = "";
         }
         return root.ToJsonString();
