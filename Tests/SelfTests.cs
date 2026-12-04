@@ -61,6 +61,24 @@ public static class SelfTests
             Assert(rejected, "조작된 원본 ID 허용"); var result = AiService.Parse(Wrap(new() { Document = "초안" }), b); Assert(result.Reviews.Single().SourceIds.Contains(b.Ink[0].Id), "누락된 요소가 숨겨짐");
             rejected = false; try { AiService.Parse("{\"candidates\":[{\"finishReason\":\"MAX_TOKENS\"}]}", b); } catch (InvalidDataException) { rejected = true; } Assert(rejected, "불완전 응답 허용");
         });
+        Test("AI 정리: 밑줄·표 선은 취소선 아님 힌트·글자 가운데 선은 일반 선", () =>
+        {
+            InkItem Glyph(double x, double y) => new() { Points = [new(x, y), new(x + 25, y + 5), new(x + 3, y + 15), new(x + 28, y + 30)] };
+            InkItem Stroke(double x1, double y1, double x2, double y2) => new() { Points = Enumerable.Range(0, 21).Select(k => new Sample(x1 + (x2 - x1) * k / 20 + (k % 2) * 1.5, y1 + (y2 - y1) * k / 20 + (k % 3) * 1.5)).ToList() };
+            var words = Enumerable.Range(0, 6).SelectMany(k => new[] { Glyph(100 + k * 35, 100), Glyph(100 + k * 35, 200) }).ToList();
+            var under = Stroke(95, 142, 310, 145); var strike = Stroke(95, 214, 310, 216);
+            var row = Stroke(0, 400, 420, 405); var column = Stroke(200, 350, 203, 600); var cell = Glyph(60, 420);
+            var scribble = new InkItem { Points = Enumerable.Range(0, 30).Select(k => new Sample(500 + k * 8, k % 2 == 0 ? 100 : 130)).ToList() };
+            var b = new Board { Ink = [.. words, under, strike, row, column, cell, scribble] };
+            var shapes = InkLines.Classify(b);
+            Assert(shapes.GetValueOrDefault(under.Id) == InkLines.Underline, "글자 아래 밑줄 판정 실패");
+            Assert(shapes.GetValueOrDefault(row.Id) == InkLines.Grid && shapes.GetValueOrDefault(column.Id) == InkLines.Grid, "표 격자선 판정 실패");
+            Assert(shapes.GetValueOrDefault(strike.Id) == InkLines.Plain, "글자 가운데를 지나는 선을 밑줄·표 선으로 판정");
+            Assert(!shapes.ContainsKey(scribble.Id) && !words.Any(w => shapes.ContainsKey(w.Id)) && !shapes.ContainsKey(cell.Id), "글자·낙서를 직선으로 판정");
+            var body = string.Join("\n", AiRequestContext.Build(b, ExportService.RenderRegions(b)).Parts.Select(p => JsonSerializer.SerializeToElement(p)).Where(p => p.TryGetProperty("text", out _)).Select(p => p.GetProperty("text").GetString()));
+            Assert(body.Contains("\"Shape\":\"underline\"") && body.Contains("\"Shape\":\"table_or_grid_line\"") && body.Contains("ShapeNote"), "AI 요청에 직선 모양 힌트 누락");
+            Assert(b.Ink.Count == words.Count + 6, "원본 Board 변경");
+        });
         Test("AI 정리: 고립된 실수 점 제외·마침표·도형 유지", () =>
         {
             InkItem Dot(double x, double y) => new() { Points = [new(x, y), new(x + 2, y + 1), new(x + 1, y + 3)], Width = 3 };
